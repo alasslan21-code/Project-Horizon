@@ -1,0 +1,6 @@
+{
+  "preferred_provider": "arduino",
+  "arduino_port": "auto",
+  "arduino_baudrate": 115200,
+  "fallback_order": ["arduino", "keyboard", "null"]
+}

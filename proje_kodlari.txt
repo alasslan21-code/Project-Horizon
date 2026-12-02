@@ -1,0 +1,1924 @@
+.
+./arduino_code
+./arduino_reader.py
+./_arsiv
+./_arsiv/backups
+./_arsiv/kopyalar
+./_arsiv/kopyalar/Project_Horizon (kopya 1)
+./assets
+./assets/models
+./assets/models/meteor.mtl
+./assets/models/meteor.obj
+./assets/models/ucak.mtl
+./assets/models/ucak.obj
+./assets/textures
+./assets/textures/meteor.png
+./assets/textures/ucak.png
+./config
+./config/game.json
+./config/input.json
+./config/mods.json
+./core
+./core/config
+./core/config/__init__.py
+./core/config/loader.py
+./core/__init__.py
+./core/input
+./core/input/arduino.py
+./core/input/__init__.py
+./core/input/keyboard.py
+./core/input/manager.py
+./core/input/null.py
+./core/input/provider.py
+./core/modding
+./core/modding/assets.py
+./core/modding/compatibility.py
+./core/modding/dependencies.py
+./core/modding/hooks.py
+./core/modding/__init__.py
+./core/modding/loader.py
+./core/modding/manifest.py
+./debug_test
+./debug_test/debug_test.ino
+./envANTER.txt
+./i2c_scanner
+./i2c_scanner/i2c_scanner.ino
+./main.py
+./models_compressed
+./models_compressed/meteor.bam
+./models_compressed/ucak.bam
+./mods
+./mods/__init__.py
+./mods/_template
+./mods/_template/assets
+./mods/_template/hooks.py
+./mods/_template/manifest.json
+./mods/_template/oyun
+./mpu_controller
+./mpu_controller/mpu_controller.ino
+./oyun
+./oyun/__init__.py
+./oyun/menu.py
+./oyun/meteor.py
+./oyun/player.py
+./oyun/retro_scene.py
+./proje_kodlari.txt
+./proje.zip
+./requirements.txt
+./space_kit
+./space_kit/craft_speederA.mtl
+./space_kit/craft_speederA.obj
+./space_kit/kenney_space-kit.zip
+./space_kit/meteor.mtl
+./space_kit/meteor.obj
+./VIBE_CODING_REHBERI.md
+
+==================== ./arduino_reader.py ====================
+import serial
+import serial.tools.list_ports
+import threading
+import time
+
+ARDUINO_ANAHTAR_KELIMELER = (
+    "arduino", "ch340", "ch341", "cp210", "ftdi", "usb serial",
+    "usb-serial", "ttyusb", "ttyacm", "usbmodem", "usbserial"
+)
+
+
+def portlari_tara() -> list[dict]:
+    """Sistemdeki tum seri portlari tarar ve Arduino olasiligina gore siralar."""
+    sonuclar = []
+    for p in serial.tools.list_ports.comports():
+        cihaz = p.device or ""
+        aciklama = (p.description or "").lower()
+        uretici = (p.manufacturer or "").lower()
+        hwid = (p.hwid or "").lower()
+        birlesik = f"{cihaz.lower()} {aciklama} {uretici} {hwid}"
+
+        # Sanal/dahili ttyS portlarini dusuk oncelige at
+        if cihaz.startswith("/dev/ttyS"):
+            skor = 0
+        elif any(k in birlesik for k in ARDUINO_ANAHTAR_KELIMELER):
+            skor = 10
+        elif "usb" in birlesik or "acm" in birlesik or cihaz.upper().startswith("COM"):
+            skor = 5
+        else:
+            skor = 1
+
+        sonuclar.append({
+            "port": cihaz,
+            "aciklama": p.description or "Seri Port",
+            "skor": skor,
+        })
+
+    sonuclar.sort(key=lambda x: (-x["skor"], x["port"]))
+    return sonuclar
+
+
+def otomatik_port_bul() -> str | None:
+    """En olasi Arduino portunu dondurur; hic uygun port yoksa None."""
+    portlar = portlari_tara()
+    uygunlar = [p for p in portlar if p["skor"] > 0]
+    if uygunlar:
+        return uygunlar[0]["port"]
+    return None
+
+
+class ArduinoReader:
+    def __init__(self, port: str = "auto", baudrate: int = 115200):
+        self.roll = 0.0
+        self.pitch = 0.0
+        self.running = False
+        self.ser = None
+        self.thread = None
+        self.baudrate = baudrate
+        self.istenen_port = port
+        self.aktif_port: str | None = None
+        self.baglan(port)
+
+    def baglan(self, port: str | None = None) -> bool:
+        self.stop()
+        if port is not None:
+            self.istenen_port = port
+
+        hedef_port = otomatik_port_bul() if (not self.istenen_port or self.istenen_port == "auto") else self.istenen_port
+        if not hedef_port:
+            self.aktif_port = None
+            return False
+
+        try:
+            self.ser = serial.Serial(hedef_port, self.baudrate, timeout=1)
+            self.aktif_port = hedef_port
+            self.running = True
+            self.thread = threading.Thread(target=self._read_serial, daemon=True)
+            self.thread.start()
+            print(f"[BAĞLANDI] Arduino {hedef_port} üzerinden okunuyor.")
+            return True
+        except Exception as e:
+            self.aktif_port = None
+            self.running = False
+            print(f"[BİLGİ] Arduino ({hedef_port}) bağlanamadı: {e}. Klavye kontrolü aktif.")
+            return False
+
+    def _read_serial(self):
+        ser = self.ser
+        if ser is None:
+            return
+        while self.running:
+            try:
+                if ser.in_waiting > 0:
+                    line = ser.readline().decode("utf-8", errors="ignore").strip()
+                    if "," in line:
+                        r, p = line.split(",", 1)
+                        self.roll = float(r)
+                        self.pitch = float(p)
+            except (serial.SerialException, OSError):
+                self.running = False
+                self.aktif_port = None
+                break
+            except (ValueError, UnicodeDecodeError):
+                pass
+            time.sleep(0.01)
+
+    def stop(self):
+        self.running = False
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join(timeout=1.0)
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+            self.ser = None
+
+==================== ./config/game.json ====================
+{
+  "player": {
+    "move_range_x": 6.0,
+    "move_range_y": 4.0,
+    "normal": {
+      "range_scale": 0.6,
+      "lerp_speed": 4.0,
+      "rotation_lerp_speed": 6.0,
+      "bank_roll": 20.0,
+      "bank_pitch": 10.0
+    },
+    "boost": {
+      "range_scale": 1.0,
+      "lerp_speed": 12.0,
+      "rotation_lerp_speed": 14.0,
+      "bank_roll": 35.0,
+      "bank_pitch": 18.0
+    },
+    "arduino_roll_scale": 1.5,
+    "arduino_pitch_scale": 0.35,
+    "arduino_pitch_clamp": 60.0
+  },
+  "meteor": {
+    "start_count": 8,
+    "max_count": 25,
+    "step_score": 30,
+    "base_speed": 15.0,
+    "k_factor": 12.0,
+    "spawn_x": [
+      -8,
+      8
+    ],
+    "spawn_y": [
+      -6,
+      6
+    ],
+    "spawn_z": [
+      50,
+      150
+    ]
+  },
+  "world": {
+    "base_scroll_speed": 60.0,
+    "scroll_score_factor": 0.05
+  }
+}
+==================== ./config/input.json ====================
+{
+  "preferred_provider": "arduino",
+  "arduino_port": "auto",
+  "arduino_baudrate": 115200,
+  "fallback_order": ["arduino", "keyboard", "null"]
+}
+
+==================== ./config/mods.json ====================
+{
+  "aktif_kume": "bos",
+  "kumeler": {
+    "bos": {
+      "modlar": [],
+      "aciklama": "Modsuz — saf ana oyun"
+    },
+    "temel_v1": {
+      "modlar": [],
+      "aciklama": "Birlikte calisabilen uyumlu modlar kumesi"
+    }
+  }
+}
+==================== ./core/config/__init__.py ====================
+
+==================== ./core/config/loader.py ====================
+"""Basit JSON config yukleyici. Proje kokune gore cozer, cache'ler."""
+import json
+from pathlib import Path
+
+_CACHE: dict[str, dict] = {}
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve(rel_path: str) -> Path:
+    p = Path(rel_path)
+    if not p.is_absolute():
+        p = _PROJECT_ROOT / rel_path
+    return p
+
+
+def load_config(rel_path: str) -> dict:
+    """config/<dosya>.json yukle. Yoksa bos dict dondur."""
+    p = _resolve(rel_path)
+    key = str(p)
+    if key in _CACHE:
+        return _CACHE[key]
+    if not p.exists():
+        print(f"[config] {p} bulunamadi, bos dict kullanilacak.")
+        _CACHE[key] = {}
+        return {}
+    try:
+        with open(p, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except json.JSONDecodeError as e:
+        print(f"[config] {p} JSON hatasi: {e}. Bos dict kullanilacak.")
+        data = {}
+    _CACHE[key] = data
+    return data
+
+
+def reload(rel_path: str) -> dict:
+    """Cache'i atlayarak yeniden yukle (mod sistemi icin)."""
+    p = _resolve(rel_path)
+    _CACHE.pop(str(p), None)
+    return load_config(rel_path)
+
+==================== ./core/__init__.py ====================
+
+==================== ./core/input/arduino.py ====================
+"""Tak-calistir Arduino/MPU6050 girdi saglayicisi."""
+from .provider import InputProvider, InputState
+from arduino_reader import ArduinoReader, portlari_tara
+
+
+class ArduinoProvider(InputProvider):
+    name = "arduino"
+
+    def __init__(self, port: str = "auto", baudrate: int = 115200):
+        self.port_ayari = port or "auto"
+        self.baudrate = baudrate
+        self._yeniden_deneme_sayaci = 0.0
+        self._state = InputState(source=self.name, connected=False)
+        self._reader = ArduinoReader(port=self.port_ayari, baudrate=self.baudrate)
+        self._state.connected = getattr(self._reader, "running", False)
+
+    @property
+    def aktif_port(self) -> str | None:
+        return getattr(self._reader, "aktif_port", None)
+
+    def mevcut_portlar(self) -> list[dict]:
+        return portlari_tara()
+
+    def port_degistir(self, yeni_port: str) -> bool:
+        self.port_ayari = yeni_port
+        basarili = self._reader.baglan(yeni_port)
+        self._state.connected = basarili
+        return basarili
+
+    def update(self, dt: float) -> None:
+        if self._reader is None:
+            self._state.connected = False
+            return
+
+        bagli = getattr(self._reader, "running", False)
+        if not bagli:
+            self._state.connected = False
+            # 2 saniyede bir otomatik tak-calistir taramasi yap
+            self._yeniden_deneme_sayaci += dt
+            if self._yeniden_deneme_sayaci >= 2.0:
+                self._yeniden_deneme_sayaci = 0.0
+                if self._reader.baglan(self.port_ayari):
+                    bagli = True
+            if not bagli:
+                return
+
+        self._state.roll = self._reader.roll
+        self._state.pitch = self._reader.pitch
+        self._state.x = max(-1.0, min(1.0, -self._reader.roll / 15.0))
+        self._state.y = max(-1.0, min(1.0, self._reader.pitch / 15.0))
+        self._state.connected = True
+
+    def get_state(self) -> InputState:
+        return self._state
+
+    def stop(self) -> None:
+        if self._reader is not None:
+            try:
+                self._reader.stop()
+            except Exception:
+                pass
+            self._reader = None
+
+==================== ./core/input/__init__.py ====================
+
+==================== ./core/input/keyboard.py ====================
+"""Klavye girdi saglayicisi: WASD + ok tuslari + Shift boost."""
+from ursina import held_keys
+from .provider import InputProvider, InputState
+
+
+class KeyboardProvider(InputProvider):
+    name = "keyboard"
+
+    # Ursina held_keys tus isimleri
+    LEFT = ('a', 'left arrow')
+    RIGHT = ('d', 'right arrow')
+    UP = ('w', 'up arrow')
+    DOWN = ('s', 'down arrow')
+    BOOST = ('left shift', 'right shift', 'shift')
+
+    def __init__(self):
+        self._state = InputState(source=self.name, connected=True)
+
+    def _held(self, keys):
+        return any(held_keys.get(k, 0) for k in keys)
+
+    def update(self, dt: float) -> None:
+        x = 0.0
+        y = 0.0
+        if self._held(self.LEFT):
+            x -= 1.0
+        if self._held(self.RIGHT):
+            x += 1.0
+        if self._held(self.UP):
+            y += 1.0
+        if self._held(self.DOWN):
+            y -= 1.0
+        self._state.x = x
+        self._state.y = y
+        self._state.roll = 0.0
+        self._state.pitch = 0.0
+        self._state.connected = True
+        self._state.boost = self._held(self.BOOST)
+
+    def get_state(self) -> InputState:
+        return self._state
+
+==================== ./core/input/manager.py ====================
+"""Girdi yoneticisi: arduino (auto/manuel) -> keyboard -> null."""
+from .provider import InputProvider, InputState
+from .keyboard import KeyboardProvider
+from .arduino import ArduinoProvider
+from .null import NullProvider
+
+
+class InputManager:
+    def __init__(self, preferred: str = "arduino", port: str = "auto"):
+        self.arduino_provider = ArduinoProvider(port=port)
+        self.providers: dict[str, InputProvider] = {
+            "arduino": self.arduino_provider,
+            "keyboard": KeyboardProvider(),
+            "null": NullProvider(),
+        }
+        self.order = [preferred, "keyboard", "null"]
+        self.active_name = "null"
+        self._state = InputState(source="null", connected=False)
+
+    def start(self) -> None:
+        for p in self.providers.values():
+            p.start()
+
+    def stop(self) -> None:
+        for p in self.providers.values():
+            p.stop()
+
+    def portlari_listele(self) -> list[dict]:
+        return self.arduino_provider.mevcut_portlar()
+
+    def arduino_port_sec(self, port: str) -> bool:
+        return self.arduino_provider.port_degistir(port)
+
+    def arduino_durum_metni(self) -> str:
+        if self.arduino_provider.is_connected() and self.arduino_provider.aktif_port:
+            return f"ARDUINO: BAGLI ({self.arduino_provider.aktif_port})"
+        return "KONTROL: KLAVYE (WASD / YON)"
+
+    def update(self, dt: float) -> InputState:
+        for p in self.providers.values():
+            p.update(dt)
+
+        chosen = self.providers["null"]
+        for name in self.order:
+            p = self.providers.get(name)
+            if p is not None and p.is_connected():
+                chosen = p
+                break
+
+        self.active_name = chosen.name
+        self._state = chosen.get_state()
+        return self._state
+
+    def get_state(self) -> InputState:
+        return self._state
+
+==================== ./core/input/null.py ====================
+"""Bos girdi saglayicisi: hicbir hareket uretmez."""
+from .provider import InputProvider, InputState
+
+
+class NullProvider(InputProvider):
+    name = "null"
+
+    def __init__(self):
+        self._state = InputState(source=self.name, connected=False)
+
+    def update(self, dt: float) -> None:
+        pass
+
+    def get_state(self) -> InputState:
+        return self._state
+
+==================== ./core/input/provider.py ====================
+"""Girdi sağlayıcı arayüzü. Tüm provider'lar bu ABC'yi uygular."""
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Optional
+
+
+@dataclass
+class InputState:
+    """Her frame'de güncellenen normalize edilmiş girdi durumu.
+
+    x, y: -1.0 .. 1.0 arası ekran-uzayı hareketi (sağ/ileri pozitif)
+    roll, pitch: derece cinsinden ham sensör değeri (klavye için 0)
+    source: hangi provider üretti ("keyboard", "arduino", "null")
+    connected: provider gerçekten veri üretiyor mu?
+    boost: Shift basili mi? (hizli/keskin mod)
+    """
+    x: float = 0.0
+    y: float = 0.0
+    roll: float = 0.0
+    pitch: float = 0.0
+    source: str = "null"
+    connected: bool = False
+    boost: bool = False
+
+
+class InputProvider(ABC):
+    """Tüm girdi kaynaklarının uyguladığı arayüz."""
+
+    name: str = "base"
+
+    @abstractmethod
+    def update(self, dt: float) -> None:
+        """Her frame'de çağrılır; iç state'i günceller."""
+
+    @abstractmethod
+    def get_state(self) -> InputState:
+        """Son güncellenmiş InputState'i döndürür."""
+
+    def start(self) -> None:
+        """Provider'ı başlat (opsiyonel)."""
+
+    def stop(self) -> None:
+        """Provider'ı durdur, kaynakları serbest bırak (opsiyonel)."""
+
+    def is_connected(self) -> bool:
+        return self.get_state().connected
+
+==================== ./core/modding/assets.py ====================
+"""Mod varlik (model/texture/ses) arama yolu yoneticisi."""
+from pathlib import Path
+from panda3d.core import getModelPath, Filename
+
+
+def mod_varliklarini_bagla(mods_dizin: Path, mod_id_listesi: list[str]) -> list[Path]:
+    """Aktif modlarin assets/ dizinlerini Panda3D arama yoluna ekler.
+
+    Mod icindeki varliklar hem 'mod_id/dosya' onekiyle hem de alt klasorlerle bulunabilir.
+    """
+    eklenenler: list[Path] = []
+    model_path = getModelPath()
+
+    for mod_id in mod_id_listesi:
+        mod_kok = mods_dizin / mod_id
+        assets_dir = mod_kok / "assets"
+        if not assets_dir.exists():
+            continue
+
+        # mod_id/varlik oneki icin mod kokunu ekle
+        model_path.prependDirectory(Filename.fromOsSpecific(str(mod_kok)))
+        # dogrudan alt dizinler (models, textures, audio)
+        for alt in (assets_dir, assets_dir / "models", assets_dir / "textures"):
+            if alt.exists():
+                model_path.prependDirectory(Filename.fromOsSpecific(str(alt)))
+                eklenenler.append(alt)
+
+    return eklenenler
+
+==================== ./core/modding/compatibility.py ====================
+"""Uyumluluk kumesi, radikal izolasyon, override oncelik ve __init__ imza kontrolu."""
+import inspect
+from .manifest import Manifest
+
+
+class CompatibilityError(ValueError):
+    """Modlar arasi uyumluluk veya oncelik cakismasi."""
+
+
+def dogrula_kume(kume_adi: str, manifestler: list[Manifest]) -> None:
+    """Kumedeki modlarin birlikte calisabilirligini dogrula."""
+    if not manifestler:
+        return
+
+    radikaller = [m for m in manifestler if m.uyumluluk == "radikal"]
+    if radikaller and len(manifestler) > 1:
+        adlar = ", ".join(m.id for m in manifestler)
+        raise CompatibilityError(
+            f"Radikal mod tek basina calismalidir! Kume '{kume_adi}' icinde birden fazla mod var: {adlar}"
+        )
+
+    for m in manifestler:
+        if m.uyumluluk_kumesi != kume_adi:
+            raise CompatibilityError(
+                f"Mod '{m.id}' ('{m.uyumluluk_kumesi}') aktif kume '{kume_adi}' ile uyumsuz."
+            )
+
+
+def override_haritasi_kur(manifestler: list[Manifest]) -> dict[str, str]:
+    """Sinif bazli override haritasi olustur. Ayni sinif icin ayni oncelik varsa hata ver.
+
+    Donus: {"player": "kazanan_mod_id", ...}
+    """
+    adaylar: dict[str, list[tuple[int, str]]] = {}
+    for m in manifestler:
+        for sinif in m.override:
+            adaylar.setdefault(sinif, []).append((m.oncelik, m.id))
+
+    kazananlar: dict[str, str] = {}
+    for sinif, liste in adaylar.items():
+        oncelikler = [p for p, _ in liste]
+        if len(oncelikler) != len(set(oncelikler)):
+            raise CompatibilityError(
+                f"'{sinif}' override icin ayni oncelik cakismasi: {liste}"
+            )
+        # En yuksek oncelik sayisi kazanir
+        _, kazanan_id = max(liste, key=lambda x: x[0])
+        kazananlar[sinif] = kazanan_id
+
+    return kazananlar
+
+
+def imza_kontrol(ana_sinif, mod_sinif, uyumluluk: str) -> None:
+    """Uyumlu modlarda __init__ imzasinin ana sinifla ayni oldugunu denetle."""
+    ana_imza = inspect.signature(ana_sinif.__init__)
+    mod_imza = inspect.signature(mod_sinif.__init__)
+    if ana_imza != mod_imza:
+        mesaj = (
+            f"{mod_sinif.__name__}.__init__ imzasi ana siniftan farkli! "
+            f"Beklenen: {ana_imza}, Mod: {mod_imza}"
+        )
+        if uyumluluk != "radikal":
+            raise CompatibilityError(mesaj)
+        print(f"[UYARI] {mesaj}")
+
+==================== ./core/modding/dependencies.py ====================
+"""Mod bagimliliklari icin topolojik siralama ve dongu tespiti."""
+from .manifest import Manifest
+
+
+class DependencyError(ValueError):
+    """Eksik veya dongusel mod bagimliligi."""
+
+
+def topolojik_sirala(manifest_map: dict[str, Manifest]) -> list[str]:
+    """Bagimlilik sirasina gore mod ID listesi dondurur (once bagimliliklar yuklenir)."""
+    ziyaret: dict[str, str] = {}  # "ziyaret_ediliyor" | "tamam"
+    sira: list[str] = []
+
+    def dfs(mod_id: str, yol: list[str]) -> None:
+        if mod_id not in manifest_map:
+            kaynak = yol[-1] if yol else "kume"
+            raise DependencyError(f"'{kaynak}' tarafindan istenen bagimlilik bulunamadi: '{mod_id}'")
+        durum = ziyaret.get(mod_id)
+        if durum == "ziyaret_ediliyor":
+            raise DependencyError(f"Bagimlilik dongusu tespit edildi: {' -> '.join(yol + [mod_id])}")
+        if durum == "tamam":
+            return
+
+        ziyaret[mod_id] = "ziyaret_ediliyor"
+        for bagimli in manifest_map[mod_id].bagimliliklar:
+            dfs(bagimli, yol + [mod_id])
+        ziyaret[mod_id] = "tamam"
+        sira.append(mod_id)
+
+    for mod_id in manifest_map:
+        dfs(mod_id, [])
+
+    return sira
+
+==================== ./core/modding/hooks.py ====================
+"""Hook sistemi: modlar ana oyun metodlarina before/after ekleyebilir.
+
+Kullanim (mod tarafinda):
+    from core.modding.hooks import hook
+
+    @hook("Player.update_from_input", tip="after", oncelik=10)
+    def lazer_hook(player, state, cfg):
+        if held_keys['space']:
+            player.ates_et()
+
+Kullanim (ana oyun tarafinda):
+    from core.modding.hooks import calistir
+    calistir("Player.update_from_input", "before", self, state, cfg)
+    # ... normal mantik ...
+    calistir("Player.update_from_input", "after", self, state, cfg)
+"""
+from typing import Callable
+
+# {hedef: {"before": [(oncelik, fn)], "after": [(oncelik, fn)]}}
+_hooks: dict[str, dict[str, list[tuple[int, Callable]]]] = {}
+
+# Ayni hatayi bir kez loglamak icin
+_hata_cache: set[tuple] = set()
+# Arayuzde gostermek icin biriken hatalar
+hatalar: list[dict] = []
+
+
+def hook(hedef: str, tip: str = "after", oncelik: int = 0):
+    """Decorator: bir metoda before/after hook kaydet.
+
+    hedef: "Player.update_from_input" gibi "Sinif.metod" formati
+    tip: "before" veya "after"
+    oncelik: kucuk sayi once calisir (deterministik sira)
+    """
+    if tip not in ("before", "after"):
+        raise ValueError(f"Gecersiz hook tipi: {tip}. 'before' veya 'after' olmali.")
+
+    def decorator(fn: Callable) -> Callable:
+        _hooks.setdefault(hedef, {"before": [], "after": []})
+        _hooks[hedef][tip].append((oncelik, fn))
+        _hooks[hedef][tip].sort(key=lambda x: x[0])
+        return fn
+    return decorator
+
+
+def calistir(hedef: str, tip: str, *args, **kwargs) -> None:
+    """Hook'lari sirayla calistir. Hata olursa logla, devam et."""
+    for oncelik, fn in _hooks.get(hedef, {}).get(tip, []):
+        try:
+            fn(*args, **kwargs)
+        except Exception as e:
+            anahtar = (hedef, tip, getattr(fn, "__name__", "?"), type(e).__name__, str(e))
+            if anahtar not in _hata_cache:
+                _hata_cache.add(anahtar)
+                kayit = {
+                    "hedef": hedef,
+                    "tip": tip,
+                    "fonksiyon": getattr(fn, "__name__", "?"),
+                    "hata_tipi": type(e).__name__,
+                    "hata": str(e),
+                }
+                hatalar.append(kayit)
+                print(f"[HOOK HATASI] {kayit['fonksiyon']} @ {hedef}/{tip}: {e}")
+
+
+def hooklari_temizle() -> None:
+    """Tum hook'lari ve hata cache'ini temizle (test/yeniden baslatma icin)."""
+    _hooks.clear()
+    _hata_cache.clear()
+    hatalar.clear()
+
+
+def kayitli_hooklar() -> dict:
+    """Debug icin: kayitli hook'lari dondur (mod adi -> hedef listesi)."""
+    return {
+        hedef: {
+            "before": [(o, f.__name__) for o, f in _hooks[hedef]["before"]],
+            "after": [(o, f.__name__) for o, f in _hooks[hedef]["after"]],
+        }
+        for hedef in _hooks
+    }
+
+==================== ./core/modding/__init__.py ====================
+
+==================== ./core/modding/loader.py ====================
+"""Tam katmanli ModLoader: kume dogrulama, topolojik siralama, varlik baglama,
+override imza kontrolu ve arayuz icin mod kesif/ice aktarma araclari.
+"""
+import importlib
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from .assets import mod_varliklarini_bagla
+from .compatibility import (
+    CompatibilityError,
+    dogrula_kume,
+    imza_kontrol,
+    override_haritasi_kur,
+)
+from .dependencies import DependencyError, topolojik_sirala
+from .hooks import hooklari_temizle
+from .manifest import Manifest, ManifestError
+
+PROJE_KOK = Path(__file__).resolve().parents[2]
+ANA_OYN = PROJE_KOK / "oyun"
+MODS_DIZIN = PROJE_KOK / "mods"
+MODS_CFG_YOL = PROJE_KOK / "config" / "mods.json"
+
+SINIF_HARITASI = {
+    "player": "Player",
+    "meteor": "MeteorManager",
+    "menu": "MainMenu",
+}
+
+
+def kesfet_modlar() -> tuple[dict[str, Manifest], dict[str, str]]:
+    """mods/ klasorundeki tum modlari tarar."""
+    MODS_DIZIN.mkdir(parents=True, exist_ok=True)
+    gecerli: dict[str, Manifest] = {}
+    hatali: dict[str, str] = {}
+
+    for klasor in sorted(MODS_DIZIN.iterdir()):
+        if not klasor.is_dir() or klasor.name.startswith("_") or klasor.name.startswith("."):
+            continue
+        try:
+            m = Manifest.from_file(klasor / "manifest.json")
+            gecerli[m.id] = m
+        except ManifestError as e:
+            hatali[klasor.name] = str(e)
+
+    return gecerli, hatali
+
+
+def mod_ice_aktar(kaynak_yol: str | Path) -> Manifest:
+    """Klasor veya .zip paketinden modu mods/ altina kurar ve mods.json'a ekler."""
+    kaynak = Path(kaynak_yol).expanduser().resolve()
+    if not kaynak.exists():
+        raise FileNotFoundError(f"Kaynak bulunamadi: {kaynak}")
+
+    gecici_dizin = None
+    try:
+        if kaynak.is_file() and kaynak.suffix.lower() == ".zip":
+            gecici_dizin = Path(tempfile.mkdtemp(prefix="ph_mod_"))
+            with zipfile.ZipFile(kaynak, "r") as zf:
+                zf.extractall(gecici_dizin)
+            ogeler = [p for p in gecici_dizin.iterdir() if not p.name.startswith("__MACOSX")]
+            if len(ogeler) == 1 and ogeler[0].is_dir() and not (gecici_dizin / "manifest.json").exists():
+                mod_kaynak = ogeler[0]
+            else:
+                mod_kaynak = gecici_dizin
+        elif kaynak.is_dir():
+            mod_kaynak = kaynak
+        else:
+            raise ManifestError("Sadece klasor veya .zip dosyasi yuklenebilir.")
+
+        manifest_yol = mod_kaynak / "manifest.json"
+        if not manifest_yol.exists():
+            raise ManifestError("Secilen paket icinde manifest.json bulunamadi.")
+
+        with open(manifest_yol, "r", encoding="utf-8") as f:
+            veri = json.load(f)
+        manifest = Manifest.from_json(veri)
+
+        hedef = MODS_DIZIN / manifest.id
+        if hedef.exists():
+            shutil.rmtree(hedef)
+        shutil.copytree(mod_kaynak, hedef)
+
+        cfg = {"aktif_kume": "bos", "kumeler": {"bos": {"modlar": [], "aciklama": "Modsuz"}}}
+        if MODS_CFG_YOL.exists():
+            with open(MODS_CFG_YOL, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+
+        kume = manifest.uyumluluk_kumesi
+        kumeler = cfg.setdefault("kumeler", {})
+        kume_obj = kumeler.setdefault(kume, {"modlar": [], "aciklama": f"{kume} mod kumesi"})
+        if manifest.id not in kume_obj["modlar"]:
+            kume_obj["modlar"].append(manifest.id)
+        cfg["aktif_kume"] = kume
+
+        with open(MODS_CFG_YOL, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+
+        return manifest
+    finally:
+        if gecici_dizin and gecici_dizin.exists():
+            shutil.rmtree(gecici_dizin, ignore_errors=True)
+
+
+class ModLoader:
+    def __init__(self, config: dict | None = None):
+        self.config = config or {}
+        self.aktif_kume: str = self.config.get("aktif_kume", "bos")
+        kumeler = self.config.get("kumeler", {})
+        self.mod_id_listesi: list[str] = list(kumeler.get(self.aktif_kume, {}).get("modlar", []))
+        self.manifest_map: dict[str, Manifest] = {}
+        self.sirali_modlar: list[str] = []
+        self.override_map: dict[str, str] = {}
+        self.yuklenen_modul: dict[str, object] = {}
+        self.plan_hatalari: list[str] = []
+
+    def planla(self) -> None:
+        """Kumedeki modlari dogrular, siralar, varliklari ve hook'lari yukler."""
+        hooklari_temizle()
+        self.manifest_map.clear()
+        self.sirali_modlar.clear()
+        self.override_map.clear()
+        self.plan_hatalari.clear()
+
+        if not self.mod_id_listesi:
+            return
+
+        for mod_id in self.mod_id_listesi:
+            yol = MODS_DIZIN / mod_id
+            if not yol.exists():
+                raise ManifestError(f"Mod klasoru bulunamadi: {yol}")
+            pycache = yol / "oyun" / "__pycache__"
+            if pycache.exists():
+                shutil.rmtree(pycache)
+            self.manifest_map[mod_id] = Manifest.from_file(yol / "manifest.json")
+
+        importlib.invalidate_caches()
+        dogrula_kume(self.aktif_kume, list(self.manifest_map.values()))
+        self.sirali_modlar = topolojik_sirala(self.manifest_map)
+        sirali_manifestler = [self.manifest_map[mid] for mid in self.sirali_modlar]
+        self.override_map = override_haritasi_kur(sirali_manifestler)
+        mod_varliklarini_bagla(MODS_DIZIN, self.sirali_modlar)
+
+        for mod_id in self.sirali_modlar:
+            hooks_dosyasi = MODS_DIZIN / mod_id / "hooks.py"
+            if hooks_dosyasi.exists():
+                self._modul_yukle(hooks_dosyasi, f"mods.{mod_id}.hooks")
+                print(f"[MOD HOOK] {mod_id}/hooks.py yuklendi")
+
+    def _modul_yukle(self, yol: Path, modul_adi: str):
+        spec = importlib.util.spec_from_file_location(modul_adi, yol)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Modul yuklenemedi: {yol}")
+        modul = importlib.util.module_from_spec(spec)
+        sys.modules[modul_adi] = modul
+        spec.loader.exec_module(modul)
+        return modul
+
+    def yukle(self, sinif_adi: str):
+        """Override varsa moddan (imza kontrollu), yoksa ana oyundan yukler."""
+        if sinif_adi in self.yuklenen_modul:
+            return self.yuklenen_modul[sinif_adi]
+
+        ana_yol = ANA_OYN / f"{sinif_adi}.py"
+        ana_modul = self._modul_yukle(ana_yol, f"_ana_oyun.{sinif_adi}")
+
+        if sinif_adi in self.override_map:
+            mod_id = self.override_map[sinif_adi]
+            mod_yol = MODS_DIZIN / mod_id / "oyun" / f"{sinif_adi}.py"
+            if mod_yol.exists():
+                try:
+                    mod_modul = self._modul_yukle(mod_yol, f"oyun.{sinif_adi}")
+                    cls_name = SINIF_HARITASI.get(sinif_adi)
+                    if cls_name and hasattr(ana_modul, cls_name) and hasattr(mod_modul, cls_name):
+                        imza_kontrol(
+                            getattr(ana_modul, cls_name),
+                            getattr(mod_modul, cls_name),
+                            self.manifest_map[mod_id].uyumluluk,
+                        )
+                    self.yuklenen_modul[sinif_adi] = mod_modul
+                    print(f"[MOD OVERRIDE] {sinif_adi} <- {mod_id}")
+                    return mod_modul
+                except Exception as e:
+                    print(f"[MOD HATASI] {mod_id}/{sinif_adi}.py reddedildi: {e}")
+                    print(f"  -> Ana oyunun {sinif_adi}.py dosyasina donuluyor.")
+
+        sys.modules[f"oyun.{sinif_adi}"] = ana_modul
+        self.yuklenen_modul[sinif_adi] = ana_modul
+        return ana_modul
+
+    def ozet(self) -> str:
+        if not self.sirali_modlar:
+            return f"Kume: {self.aktif_kume} (Modsuz)"
+        return f"Kume: {self.aktif_kume} | Aktif modlar: {', '.join(self.sirali_modlar)}"
+
+==================== ./core/modding/manifest.py ====================
+"""Manifest semasi + dogrulama.
+
+Her mod bir manifest.json tasir. Bu modul, manifest'i okur ve dogrular.
+Gecersiz manifest -> ManifestError (mod yuklenmez).
+"""
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+GECERLI_UYUMLULUK = {"uyumlu", "kismi", "radikal"}
+GECERLI_HOOK_TIP = {"before", "after"}
+
+
+class ManifestError(ValueError):
+    """Gecersiz manifest."""
+
+
+@dataclass
+class Manifest:
+    id: str
+    ad: str
+    surum: str
+    uyumluluk: str
+    uyumluluk_kumesi: str
+    oncelik: int
+    yazar: str = ""
+    aciklama: str = ""
+    override: list[str] = field(default_factory=list)
+    hooks: list[dict] = field(default_factory=list)
+    bagimliliklar: list[str] = field(default_factory=list)
+    oyun_surumu: str = ""
+
+    @classmethod
+    def from_json(cls, veri: dict) -> "Manifest":
+        """JSON dict'ten Manifest olustur + dogrula."""
+        # Zorunlu alanlar
+        for alan in ("id", "ad", "surum", "uyumluluk", "uyumluluk_kumesi", "oncelik"):
+            if alan not in veri:
+                raise ManifestError(f"Zorunlu alan eksik: '{alan}'")
+            if not isinstance(veri[alan], (str, int)) or veri[alan] == "":
+                raise ManifestError(f"'{alan}' bos veya gecersiz tip: {type(veri[alan]).__name__}")
+
+        if veri["uyumluluk"] not in GECERLI_UYUMLULUK:
+            raise ManifestError(
+                f"Gecersiz 'uyumluluk': '{veri['uyumluluk']}'. "
+                f"Gecerli: {GECERLI_UYUMLULUK}"
+            )
+
+        # Opsiyonel alanlar — tip kontrolu
+        if "override" in veri and not isinstance(veri["override"], list):
+            raise ManifestError("'override' bir liste olmali")
+        if "bagimliliklar" in veri and not isinstance(veri["bagimliliklar"], list):
+            raise ManifestError("'bagimliliklar' bir liste olmali")
+        if "hooks" in veri:
+            if not isinstance(veri["hooks"], list):
+                raise ManifestError("'hooks' bir liste olmali")
+            for i, h in enumerate(veri["hooks"]):
+                if not isinstance(h, dict):
+                    raise ManifestError(f"hooks[{i}] bir dict olmali")
+                if "hedef" not in h:
+                    raise ManifestError(f"hooks[{i}].hedef zorunlu")
+                if h.get("tip", "after") not in GECERLI_HOOK_TIP:
+                    raise ManifestError(
+                        f"hooks[{i}].tip gecersiz: {h.get('tip')}. "
+                        f"Gecerli: {GECERLI_HOOK_TIP}"
+                    )
+
+        return cls(
+            id=veri["id"],
+            ad=veri["ad"],
+            surum=veri["surum"],
+            uyumluluk=veri["uyumluluk"],
+            uyumluluk_kumesi=veri["uyumluluk_kumesi"],
+            oncelik=int(veri["oncelik"]),
+            yazar=veri.get("yazar", ""),
+            aciklama=veri.get("aciklama", ""),
+            override=list(veri.get("override", [])),
+            hooks=list(veri.get("hooks", [])),
+            bagimliliklar=list(veri.get("bagimliliklar", [])),
+            oyun_surumu=veri.get("oyun_surumu", ""),
+        )
+
+    @classmethod
+    def from_file(cls, yol: Path) -> "Manifest":
+        """manifest.json dosyasindan oku + dogrula."""
+        if not yol.exists():
+            raise ManifestError(f"manifest.json bulunamadi: {yol}")
+        try:
+            with open(yol, "r", encoding="utf-8") as f:
+                veri = json.load(f)
+        except json.JSONDecodeError as e:
+            raise ManifestError(f"manifest.json gecersiz JSON: {e}")
+        m = cls.from_json(veri)
+        # id, klasor adiyla eslesmeli
+        if yol.parent.name != m.id:
+            raise ManifestError(
+                f"manifest.id ('{m.id}') klasor adiyla ('{yol.parent.name}') eslesmiyor"
+            )
+        return m
+
+    def ozet(self) -> str:
+        return (
+            f"[{self.id}] {self.ad} v{self.surum} "
+            f"({self.uyumluluk} @ {self.uyumluluk_kumesi}, oncelik={self.oncelik})"
+        )
+
+==================== ./main.py ====================
+import os
+os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
+from ursina import *
+from core.input.manager import InputManager
+from core.config.loader import load_config
+from core.modding.loader import ModLoader
+
+# --- Mod loader: config/mods.json'dan aktif modu oku ---
+mods_cfg = load_config('config/mods.json')
+loader = ModLoader(mods_cfg)
+try:
+    loader.planla()
+except Exception as e:
+    print(f"[MOD PLAN HATASI] {e} -> Modsuz baslatiliyor.")
+    loader = ModLoader({"aktif_kume": "bos", "kumeler": {"bos": {"modlar": []}}})
+    loader.planla()
+
+# Siniflari loader'dan al (override varsa moddan, yoksa ana oyundan)
+Player = loader.yukle('player').Player
+MeteorManager = loader.yukle('meteor').MeteorManager
+MainMenu = loader.yukle('menu').MainMenu
+retro_scene = loader.yukle('retro_scene')
+create_sun = retro_scene.create_sun
+create_mountains = retro_scene.create_mountains
+update_mountains = retro_scene.update_mountains
+import atexit
+
+
+# --- Config ---
+input_cfg = load_config('config/input.json')
+game_cfg = load_config('config/game.json')
+player_cfg = game_cfg.get('player', {})
+world_cfg = game_cfg.get('world', {})
+
+
+app = Ursina(title="Project Horizon", borderless=False)
+Texture.default_filtering = 'mipmap'
+base.wireframeOff()
+window.vsync = True
+window.fps_counter.enabled = True
+window.borderless = False
+window.fullscreen = False
+window.size = (1280, 720)
+
+# Ortam ve Işıklandırma
+window.color = color.hex('03000a')
+scene.fog_color = color.hex('03000a')
+scene.fog_density = (40, 160)
+
+AmbientLight(color=color.hex('#241a3a'))
+DirectionalLight(y=2, z=3, shadows=False, rotation=(45, -45, 45),
+                 color=color.hex('#8a50b0'))
+
+
+floor = Entity(model=Grid(40, 40, thickness=2), rotation_x=90,
+               scale=400, position=(0, -9, 170),
+               color=color.hex('8a1fa0'), unlit=True)
+
+sun = create_sun()
+mountains = create_mountains()
+
+# --- Girdi yoneticisi ---
+input_mgr = InputManager(
+    preferred=input_cfg.get('preferred_provider', 'arduino'),
+    port=input_cfg.get('arduino_port', '/dev/ttyUSB0'),
+)
+input_mgr.start()
+
+# Sistem Bileşenleri
+player = None
+meteors = None
+menu = None
+score_text = Text(text="", position=(-0.85, 0.45), scale=2,
+                  color=color.yellow, enabled=False)
+
+def start_game(ship_model):
+    global player, meteors
+    if player:
+        destroy(player)
+    player = Player(model_name=ship_model)
+    meteors.player = player
+    meteors.start_game()
+    score_text.enabled = True
+
+meteors = MeteorManager(player)
+menu = MainMenu(start_callback=start_game, input_mgr=input_mgr, mod_loader=loader)
+
+def go_home():
+    meteors.reset()
+    menu._home_clicked()
+
+menu.btn_home.on_click = go_home
+
+def update():
+    global player
+    if menu.game_over:
+        speed = 0
+    else:
+        base_scroll = world_cfg.get('base_scroll_speed', 60.0)
+        score_factor = world_cfg.get('scroll_score_factor', 0.05)
+        speed = base_scroll + (meteors.score * score_factor if meteors.is_active else 0)
+    floor.z -= speed * time.dt
+    floor.z = 160 + (floor.z - 160) % 10
+    update_mountains(mountains, speed)
+
+    if meteors.is_active:
+        state = input_mgr.update(time.dt)
+        player.update_from_input(state, player_cfg)
+
+        result = meteors.update()
+        score_text.text = f"SCORE: {int(meteors.score)}"
+
+        if result == "GAME_OVER":
+            score_text.enabled = False
+            destroy(player)
+            player = None
+            menu.show(score=meteors.score)
+
+def on_quit():
+    input_mgr.stop()
+
+atexit.register(on_quit)
+
+app.run()
+
+==================== ./mods/__init__.py ====================
+
+==================== ./mods/_template/hooks.py ====================
+"""Ornek mod hook dosyasi.
+
+Katilimcilar ana oyun dosyalarini degistirmeden bu dosya uzerinden
+oyuna yeni mekanikler (silah, kalkan, hiz artisi, skor carpani vb.) ekleyebilir.
+"""
+from ursina import held_keys
+from core.modding.hooks import hook
+
+
+@hook("Player.update_from_input", tip="after", oncelik=10)
+def ornek_player_hook(player, state, cfg):
+    # Ornek: Space tusuna basildiginda konsola bilgi yaz veya oyuncuya ozellik ekle
+    if held_keys.get("space", 0):
+        pass
+
+==================== ./mods/_template/manifest.json ====================
+{
+  "id": "_template",
+  "ad": "Ornek Mod Sablonu",
+  "surum": "1.0.0",
+  "yazar": "DIPO",
+  "aciklama": "Yeni mod olusturmak icin bu klasoru kopyalayip id alanini degistirin.",
+  "uyumluluk": "uyumlu",
+  "uyumluluk_kumesi": "temel_v1",
+  "oncelik": 10,
+  "override": [],
+  "hooks": [
+    {
+      "hedef": "Player.update_from_input",
+      "tip": "after",
+      "oncelik": 10
+    }
+  ],
+  "bagimliliklar": [],
+  "oyun_surumu": ">=1.0"
+}
+
+==================== ./oyun/__init__.py ====================
+
+==================== ./oyun/menu.py ====================
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from ursina import *
+from panda3d.core import TransparencyAttrib
+
+from core.modding.hooks import hatalar as hook_hatalari
+from core.modding.loader import (
+    MODS_CFG_YOL,
+    kesfet_modlar,
+    mod_ice_aktar,
+)
+
+BASE_PITCH = -18
+SWAY_ROLL = 14
+SWAY_YAW = 18
+BARREL_EVERY = 10
+SHIP_Y = -0.25
+
+
+class MainMenu:
+    def __init__(self, start_callback, input_mgr=None, mod_loader=None):
+        self.start_callback = start_callback
+        self.input_mgr = input_mgr
+        self.mod_loader = mod_loader
+        self.game_over = False
+
+        self.panel = Entity(parent=camera.ui)
+        self.bg = Sprite('white_cube', color=color.rgba(0, 0, 0, 0.55), scale=(20, 10), parent=self.panel, z=1)
+
+        self.title = Text(text="PROJECT HORIZON", origin=(0, 0), y=0.34, scale=2.8, parent=self.panel, color=color.cyan)
+
+        # Ust durum cubugu (Arduino + Mod bilgisi)
+        self.status_text = Text(
+            text="",
+            origin=(0, 0),
+            y=0.25,
+            scale=1.1,
+            parent=self.panel,
+            color=color.light_gray,
+        )
+
+        self.ships = ['ucak']
+        self.selected_ship = self.ships[0]
+
+        self.btn_start = Button(text="START MISSION", color=color.azure, scale=(0.38, 0.085), y=-0.06, parent=self.panel)
+        self.btn_start.on_click = self._start_clicked
+
+        self.btn_mods = Button(text="MOD YONETICISI", color=color.orange, scale=(0.38, 0.075), y=-0.16, parent=self.panel)
+        self.btn_mods.on_click = self._open_mod_panel
+
+        self.btn_arduino = Button(text="ARDUINO / KONTROL", color=color.teal, scale=(0.38, 0.075), y=-0.255, parent=self.panel)
+        self.btn_arduino.on_click = self._open_arduino_panel
+
+        self.btn_home = Button(text="MAIN MENU", color=color.violet, scale=(0.38, 0.085), y=-0.355, parent=self.panel, enabled=False)
+        self.btn_home.on_click = self._home_clicked
+
+        # Gemi onizleme
+        self.preview = Entity(parent=self.panel, position=(0, SHIP_Y, -1))
+        self.ship = Entity(parent=self.preview, model=self.selected_ship,
+                           texture=self.selected_ship, unlit=True)
+        self.ship.setTransparency(TransparencyAttrib.M_none)
+        try:
+            lo, hi = self.ship.model.getTightBounds()
+            size = max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z)
+            k = 0.26 / size
+            cx = (lo.x + hi.x) / 2
+            cy = (lo.y + hi.y) / 2
+            cz = (lo.z + hi.z) / 2
+            self.ship.scale = k
+            self.ship.position = Vec3(-cx * k, -cy * k, -cz * k)
+        except Exception:
+            self.ship.scale = 0.1
+
+        # Alt paneller (Mod Yoneticisi ve Arduino Port Secici)
+        self.mod_panel = Entity(parent=camera.ui, enabled=False, z=-2)
+        self.arduino_panel = Entity(parent=camera.ui, enabled=False, z=-2)
+        self._dinamik_ui_ogeleri: list[Entity] = []
+        self._arduino_live_text: Text | None = None
+
+        # Pencereye surukle-birak (drag & drop) dinleyicisi
+        self._kur_surukle_birak()
+
+        self.t = 0
+        self.preview.update = self._idle
+        self._durum_guncelle()
+
+    def _kur_surukle_birak(self):
+        try:
+            from direct.showbase.DirectObject import DirectObject
+            self._drop_listener = DirectObject()
+            self._drop_listener.accept('drop-file', self._dosya_birakildi)
+        except Exception:
+            pass
+
+    def _dosya_birakildi(self, dosya_yolu):
+        if not self.panel.enabled and not self.mod_panel.enabled:
+            return
+        self._mod_yukle_yoldan(dosya_yolu)
+
+    def _durum_guncelle(self):
+        arduino_str = self.input_mgr.arduino_durum_metni() if self.input_mgr else "KONTROL: KLAVYE"
+        mod_str = self.mod_loader.ozet() if self.mod_loader else "Kume: bos"
+        hata_str = f" | HATA: {len(hook_hatalari)}" if hook_hatalari else ""
+        self.status_text.text = f"{arduino_str}   |   {mod_str}{hata_str}"
+
+    def _temizle_dinamik_ui(self):
+        for e in self._dinamik_ui_ogeleri:
+            destroy(e)
+        self._dinamik_ui_ogeleri.clear()
+        self._arduino_live_text = None
+
+    # ==================== MOD YONETICISI ARAYUZU ====================
+    def _open_mod_panel(self):
+        self.panel.enabled = False
+        self.arduino_panel.enabled = False
+        self.mod_panel.enabled = True
+        self._render_mod_panel()
+
+    def _close_sub_panels(self):
+        self._temizle_dinamik_ui()
+        self.mod_panel.enabled = False
+        self.arduino_panel.enabled = False
+        self.panel.enabled = True
+        self._durum_guncelle()
+
+    def _render_mod_panel(self, mesaj: str = ""):
+        self._temizle_dinamik_ui()
+        bg = Sprite('white_cube', color=color.rgba(5, 3, 18, 0.94), scale=(1.55, 0.92), parent=self.mod_panel, z=1)
+        baslik = Text("MOD YONETICISI (SURUKLE-BIRAK VEYA SEC)", origin=(0, 0), y=0.40, scale=1.6, color=color.orange, parent=self.mod_panel)
+        bilgi = Text(
+            "Mod klasorunu veya .zip dosyasini pencereye surukleyip birakin ya da asagidan secin.",
+            origin=(0, 0), y=0.34, scale=0.95, color=color.light_gray, parent=self.mod_panel
+        )
+        self._dinamik_ui_ogeleri.extend([bg, baslik, bilgi])
+
+        btn_sec = Button(text="BILGISAYARDAN MOD SEC (.ZIP)", color=color.azure, scale=(0.48, 0.065), position=(-0.27, 0.26), parent=self.mod_panel)
+        btn_sec.on_click = self._dosya_secici_ac
+
+        btn_modsuz = Button(text="MODSUZ MODA GEC", color=color.dark_gray, scale=(0.42, 0.065), position=(0.25, 0.26), parent=self.mod_panel)
+        btn_modsuz.on_click = lambda: self._kume_sec("bos")
+        self._dinamik_ui_ogeleri.extend([btn_sec, btn_modsuz])
+
+        gecerli, hatali = kesfet_modlar()
+        aktif_kume = self.mod_loader.aktif_kume if self.mod_loader else "bos"
+        aktif_modlar = set(self.mod_loader.sirali_modlar) if self.mod_loader else set()
+
+        y = 0.16
+        if not gecerli and not hatali:
+            bos_txt = Text("Henuz yuklu mod yok. 'mods/' klasorune mod ekleyin veya yukaridan yukleyin.", origin=(0, 0), y=0.05, scale=1.05, color=color.gray, parent=self.mod_panel)
+            self._dinamik_ui_ogeleri.append(bos_txt)
+        else:
+            for mod_id, m in list(gecerli.items())[:6]:
+                aktif_mi = mod_id in aktif_modlar
+                durum = "[AKTIF]" if aktif_mi else "[PASIF]"
+                satir = Text(
+                    f"{durum} {m.ad} (v{m.surum}) | Kume: {m.uyumluluk_kumesi} | Tip: {m.uyumluluk}",
+                    origin=(-0.5, 0), x=-0.68, y=y, scale=0.98,
+                    color=color.lime if aktif_mi else color.white,
+                    parent=self.mod_panel,
+                )
+                btn_toggle = Button(
+                    text="DEVRE DISI" if aktif_mi else "ETKINLESTIR",
+                    color=color.red if aktif_mi else color.green,
+                    scale=(0.24, 0.05),
+                    position=(0.54, y),
+                    parent=self.mod_panel,
+                )
+                btn_toggle.on_click = (lambda mid=mod_id, k=m.uyumluluk_kumesi, a=aktif_mi: self._mod_durum_degistir(mid, k, not a))
+                self._dinamik_ui_ogeleri.extend([satir, btn_toggle])
+                y -= 0.068
+
+            for bozuk_id, err in list(hatali.items())[:2]:
+                htxt = Text(f"[HATALI MOD] {bozuk_id}: {err[:65]}", origin=(-0.5, 0), x=-0.68, y=y, scale=0.9, color=color.red, parent=self.mod_panel)
+                self._dinamik_ui_ogeleri.append(htxt)
+                y -= 0.06
+
+        if hook_hatalari:
+            son_hata = hook_hatalari[-1]
+            h_uyari = Text(
+                f"Son Hook Hatasi ({son_hata['fonksiyon']}): {son_hata['hata'][:60]}",
+                origin=(0, 0), y=-0.24, scale=0.92, color=color.salmon, parent=self.mod_panel
+            )
+            self._dinamik_ui_ogeleri.append(h_uyari)
+
+        if mesaj:
+            msg_txt = Text(mesaj, origin=(0, 0), y=-0.29, scale=1.0, color=color.yellow, parent=self.mod_panel)
+            self._dinamik_ui_ogeleri.append(msg_txt)
+
+        btn_restart = Button(text="DEGISIKLIKLERI UYGULA (YENIDEN BASLAT)", color=color.orange, scale=(0.62, 0.065), position=(-0.18, -0.37), parent=self.mod_panel)
+        btn_restart.on_click = self._oyunu_yeniden_baslat
+
+        btn_geri = Button(text="GERI", color=color.violet, scale=(0.24, 0.065), position=(0.42, -0.37), parent=self.mod_panel)
+        btn_geri.on_click = self._close_sub_panels
+        self._dinamik_ui_ogeleri.extend([btn_restart, btn_geri])
+
+    def _dosya_secici_ac(self):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            secilen = filedialog.askopenfilename(
+                title="Project Horizon Mod Paketi Sec (.zip)",
+                filetypes=[("Mod Paketi", "*.zip"), ("Tum Dosyalar", "*.*")],
+            )
+            root.destroy()
+            if secilen:
+                self._mod_yukle_yoldan(secilen)
+        except Exception as e:
+            self._render_mod_panel(f"Dosya secici acilamadi ({e}). Modu 'mods/' klasorune atin veya pencereye surukleyin.")
+
+    def _mod_yukle_yoldan(self, yol):
+        try:
+            m = mod_ice_aktar(yol)
+            if not self.mod_panel.enabled:
+                self._open_mod_panel()
+            self._render_mod_panel(f"Mod kuruldu: {m.ad} ({m.id}) -> Uygula icin Yeniden Baslat'a basin.")
+        except Exception as e:
+            if not self.mod_panel.enabled:
+                self._open_mod_panel()
+            self._render_mod_panel(f"Mod yukleme hatasi: {e}")
+
+    def _kume_sec(self, kume_adi: str):
+        cfg = {"aktif_kume": kume_adi, "kumeler": {"bos": {"modlar": [], "aciklama": "Modsuz"}}}
+        if MODS_CFG_YOL.exists():
+            cfg = json.loads(MODS_CFG_YOL.read_text(encoding="utf-8"))
+        cfg["aktif_kume"] = kume_adi
+        MODS_CFG_YOL.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._render_mod_panel(f"Aktif kume '{kume_adi}' secildi. Uygula icin Yeniden Baslat'a basin.")
+
+    def _mod_durum_degistir(self, mod_id: str, kume_adi: str, etkinlestir: bool):
+        cfg = {"aktif_kume": "bos", "kumeler": {"bos": {"modlar": [], "aciklama": "Modsuz"}}}
+        if MODS_CFG_YOL.exists():
+            cfg = json.loads(MODS_CFG_YOL.read_text(encoding="utf-8"))
+        kumeler = cfg.setdefault("kumeler", {})
+        kume_obj = kumeler.setdefault(kume_adi, {"modlar": [], "aciklama": f"{kume_adi} kumesi"})
+        mod_list = kume_obj.setdefault("modlar", [])
+        if etkinlestir:
+            if mod_id not in mod_list:
+                mod_list.append(mod_id)
+            cfg["aktif_kume"] = kume_adi
+        else:
+            if mod_id in mod_list:
+                mod_list.remove(mod_id)
+            if not mod_list:
+                cfg["aktif_kume"] = "bos"
+        MODS_CFG_YOL.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._render_mod_panel(f"'{mod_id}' guncellendi. Degisiklik icin Yeniden Baslat'a basin.")
+
+    def _oyunu_yeniden_baslat(self):
+        if self.input_mgr:
+            self.input_mgr.stop()
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    # ==================== ARDUINO PORT & SENSOR ARAYUZU ====================
+    def _open_arduino_panel(self):
+        self.panel.enabled = False
+        self.mod_panel.enabled = False
+        self.arduino_panel.enabled = True
+        self._render_arduino_panel()
+
+    def _render_arduino_panel(self, mesaj: str = ""):
+        self._temizle_dinamik_ui()
+        bg = Sprite('white_cube', color=color.rgba(5, 12, 22, 0.94), scale=(1.45, 0.88), parent=self.arduino_panel, z=1)
+        baslik = Text("ARDUINO / MPU6050 BAGLANTI AYARLARI", origin=(0, 0), y=0.37, scale=1.6, color=color.cyan, parent=self.arduino_panel)
+        aciklama = Text(
+            "Arduino takildiginda otomatik algilanir. Baglanmazsa listeden port secin veya KLAVYE (WASD/Yon) ile oynayin.",
+            origin=(0, 0), y=0.30, scale=0.92, color=color.light_gray, parent=self.arduino_panel
+        )
+        self._dinamik_ui_ogeleri.extend([bg, baslik, aciklama])
+
+        btn_auto = Button(text="OTOMATIK TARA (AUTO)", color=color.azure, scale=(0.44, 0.065), position=(-0.25, 0.21), parent=self.arduino_panel)
+        btn_auto.on_click = lambda: self._port_baglan("auto")
+
+        btn_yenile = Button(text="PORTLARI YENILE", color=color.teal, scale=(0.38, 0.065), position=(0.24, 0.21), parent=self.arduino_panel)
+        btn_yenile.on_click = lambda: self._render_arduino_panel("Port listesi yenilendi.")
+        self._dinamik_ui_ogeleri.extend([btn_auto, btn_yenile])
+
+        portlar = self.input_mgr.portlari_listele() if self.input_mgr else []
+        y = 0.11
+        if not portlar:
+            yok_txt = Text("Sistemde aktif seri port bulunamadi. USB kablosunu takin veya klavye ile oynayin.", origin=(0, 0), y=0.04, scale=1.0, color=color.yellow, parent=self.arduino_panel)
+            self._dinamik_ui_ogeleri.append(yok_txt)
+        else:
+            for p in portlar[:5]:
+                p_adi = p["port"]
+                p_aciklama = p["aciklama"][:42]
+                satir = Text(f"{p_adi}  —  {p_aciklama}", origin=(-0.5, 0), x=-0.62, y=y, scale=0.98, color=color.white, parent=self.arduino_panel)
+                btn_baglan = Button(text="BAGLAN", color=color.green, scale=(0.22, 0.05), position=(0.50, y), parent=self.arduino_panel)
+                btn_baglan.on_click = (lambda port_sec=p_adi: self._port_baglan(port_sec))
+                self._dinamik_ui_ogeleri.extend([satir, btn_baglan])
+                y -= 0.068
+
+        self._arduino_live_text = Text("Sensor Verisi: Bekleniyor...", origin=(0, 0), y=-0.23, scale=1.05, color=color.lime, parent=self.arduino_panel)
+        self._dinamik_ui_ogeleri.append(self._arduino_live_text)
+
+        if mesaj:
+            m_txt = Text(mesaj, origin=(0, 0), y=-0.29, scale=0.98, color=color.yellow, parent=self.arduino_panel)
+            self._dinamik_ui_ogeleri.append(m_txt)
+
+        btn_geri = Button(text="ANA MENUYE DON", color=color.violet, scale=(0.36, 0.065), position=(0, -0.36), parent=self.arduino_panel)
+        btn_geri.on_click = self._close_sub_panels
+        self._dinamik_ui_ogeleri.append(btn_geri)
+
+    def _port_baglan(self, port: str):
+        if not self.input_mgr:
+            return
+        ok = self.input_mgr.arduino_port_sec(port)
+        if ok:
+            self._render_arduino_panel(f"Basarili! Arduino baglandi: {self.input_mgr.arduino_provider.aktif_port}")
+        else:
+            self._render_arduino_panel(f"Baglanamadi ({port}). Port mesgul olabilir veya Arduino takili degil.")
+
+    # ==================== IDLE & OYUN DURUM GECISLERI ====================
+    def _idle(self):
+        self.t += time.dt
+        t = self.t
+        roll = SWAY_ROLL * math.sin(t * 0.7)
+        if BARREL_EVERY:
+            ph = (t % BARREL_EVERY) / BARREL_EVERY
+            if ph > 0.8:
+                p = (ph - 0.8) / 0.2
+                roll += 360 * (p * p * (3 - 2 * p))
+        self.preview.rotation_x = BASE_PITCH + 4 * math.sin(t * 0.9)
+        self.preview.rotation_y = SWAY_YAW * math.sin(t * 0.5)
+        self.preview.rotation_z = roll
+        self.preview.y = SHIP_Y + 0.012 * math.sin(t * 1.3)
+        self.preview.x = 0.02 * math.sin(t * 0.4)
+
+        if self.input_mgr:
+            st = self.input_mgr.update(time.dt)
+            if self.panel.enabled and int(self.t * 2) != int((self.t - time.dt) * 2):
+                self._durum_guncelle()
+            if self.arduino_panel.enabled and self._arduino_live_text is not None:
+                if self.input_mgr.arduino_provider.is_connected():
+                    self._arduino_live_text.text = (
+                        f"BAGLI ({self.input_mgr.arduino_provider.aktif_port}) | "
+                        f"Roll: {st.roll:+.1f}  Pitch: {st.pitch:+.1f}"
+                    )
+                    self._arduino_live_text.color = color.lime
+                else:
+                    self._arduino_live_text.text = "Arduino bagli degil — Klavye (WASD / Yon Tuslari + Shift) aktif"
+                    self._arduino_live_text.color = color.orange
+
+    def _start_clicked(self):
+        self.panel.enabled = False
+        self.mod_panel.enabled = False
+        self.arduino_panel.enabled = False
+        self.game_over = False
+        self.start_callback(self.selected_ship)
+
+    def _home_clicked(self):
+        self.game_over = False
+        self.title.text = "PROJECT HORIZON"
+        self.title.color = color.cyan
+        self.btn_home.enabled = False
+        self.preview.enabled = True
+        self._durum_guncelle()
+
+    def show(self, score=0):
+        self.panel.enabled = True
+        self.game_over = True
+        self.title.text = f"GAME OVER\nSCORE: {int(score)}"
+        self.title.color = color.red
+        self.btn_home.enabled = True
+        self.preview.enabled = False
+
+==================== ./oyun/meteor.py ====================
+from ursina import *
+import random
+import math
+from core.modding.hooks import calistir
+
+_START_COUNT = 8
+_MAX_COUNT = 25
+_STEP_SCORE = 30
+_BASE_SPEED = 15.0
+_K_FACTOR = 12.0
+
+
+class MeteorManager:
+    def __init__(self, player, cfg: dict | None = None):
+        self.player = player
+        cfg = cfg or {}
+
+        self.START_COUNT = cfg.get('start_count', _START_COUNT)
+        self.MAX_COUNT = cfg.get('max_count', _MAX_COUNT)
+        self.STEP_SCORE = cfg.get('step_score', _STEP_SCORE)
+        self.base_speed = cfg.get('base_speed', _BASE_SPEED)
+        self.k_factor = cfg.get('k_factor', _K_FACTOR)
+        self._spawn_x = tuple(cfg.get('spawn_x', (-8, 8)))
+        self._spawn_y = tuple(cfg.get('spawn_y', (-6, 6)))
+        self._spawn_z = tuple(cfg.get('spawn_z', (50, 150)))
+
+        self.meteors = []
+        self.score = 0
+        self.is_active = False
+        self.active_count = 0
+
+        for _ in range(self.MAX_COUNT):
+            m = Entity(
+                model='meteor',
+                color=color.white,
+                texture='meteor',
+                scale=random.uniform(1, 3),
+                collider='sphere',
+                position=self._get_random_spawn(),
+                enabled=False
+            )
+            self.meteors.append(m)
+
+    def _get_random_spawn(self):
+        return (
+            random.uniform(*self._spawn_x),
+            random.uniform(*self._spawn_y),
+            random.uniform(*self._spawn_z),
+        )
+
+    def _activate(self, n):
+        n = min(n, self.MAX_COUNT)
+        while self.active_count < n:
+            m = self.meteors[self.active_count]
+            m.position = self._get_random_spawn()
+            m.enabled = True
+            self.active_count += 1
+
+    def start_game(self):
+        # --- MOD HOOK: before ---
+        calistir("MeteorManager.start_game", "before", self)
+
+        self.score = 0
+        self.is_active = True
+        for m in self.meteors:
+            m.enabled = False
+        self.active_count = 0
+        self._activate(self.START_COUNT)
+
+        # --- MOD HOOK: after ---
+        calistir("MeteorManager.start_game", "after", self)
+
+    def update(self):
+        # --- MOD HOOK: before ---
+        calistir("MeteorManager.update", "before", self)
+
+        if not self.is_active:
+            calistir("MeteorManager.update", "after", self)
+            return
+
+        self.score += time.dt * 10
+        self._activate(self.START_COUNT + int(self.score // self.STEP_SCORE))
+        current_speed = self.base_speed + self.k_factor * math.log(self.score + 1)
+
+        sonuc = "PLAYING"
+
+        for m in self.meteors[:self.active_count]:
+            prev_z = m.z
+            m.z -= current_speed * time.dt
+            m.rotation_x += time.dt * 50
+            m.rotation_y += time.dt * 30
+
+            r = m.scale_x * 0.38 + 0.35
+            dxy = math.hypot(m.x - self.player.x, m.y - self.player.y)
+            z_hit = min(m.z, prev_z) - 0.4 <= self.player.z <= max(m.z, prev_z) + 0.4
+            if dxy < r and z_hit:
+                self.is_active = False
+                sonuc = "GAME_OVER"
+                break
+
+            if m.z < -10:
+                m.position = self._get_random_spawn()
+
+        # --- MOD HOOK: after (sonuc ile) ---
+        calistir("MeteorManager.update", "after", self, sonuc)
+
+        return sonuc
+
+    def reset(self):
+        calistir("MeteorManager.reset", "before", self)
+        self.is_active = False
+        self.score = 0
+        self.active_count = 0
+        for m in self.meteors:
+            m.enabled = False
+            m.position = self._get_random_spawn()
+        calistir("MeteorManager.reset", "after", self)
+
+==================== ./oyun/player.py ====================
+from ursina import *
+from panda3d.core import TransparencyAttrib
+from core.modding.hooks import calistir
+
+try:
+    from core.input.provider import InputState
+except ImportError:
+    InputState = None
+
+
+class Player(Entity):
+    def __init__(self, model_name='cube', **kwargs):
+        super().__init__(
+            model=model_name,
+            texture=model_name,
+            color=color.white,
+            scale=(1, 1, 1),
+            position=(0, 0, 0),
+            collider='box',
+            **kwargs
+        )
+        self.setTransparency(TransparencyAttrib.M_none)
+        self.target_x = 0
+        self.target_y = 0
+        self.target_roll = 0
+        self.target_pitch = 0
+
+    def _pick_profile(self, cfg: dict, boost: bool) -> dict:
+        if 'normal' in cfg or 'boost' in cfg:
+            return cfg.get('boost' if boost else 'normal', {})
+        return cfg
+
+    def update_from_input(self, state, cfg: dict | None = None):
+        # --- MOD HOOK: before ---
+        calistir("Player.update_from_input", "before", self, state, cfg)
+
+        cfg = cfg or {}
+        prof = self._pick_profile(cfg, getattr(state, 'boost', False))
+
+        range_x = cfg.get('move_range_x', 6.0) * prof.get('range_scale', 1.0)
+        range_y = cfg.get('move_range_y', 4.0) * prof.get('range_scale', 1.0)
+        lerp_speed = prof.get('lerp_speed', 5.0)
+        rot_lerp = prof.get('rotation_lerp_speed', 8.0)
+
+        self.target_x = state.x * range_x
+        self.target_y = state.y * range_y
+
+        if state.roll or state.pitch:
+            self.target_roll = -state.roll * cfg.get('arduino_roll_scale', 1.5)
+            pitch_clamp = cfg.get('arduino_pitch_clamp', 60.0)
+            self.target_pitch = clamp(
+                -state.pitch * cfg.get('arduino_pitch_scale', 0.35),
+                -pitch_clamp, pitch_clamp
+            )
+        else:
+            self.target_roll = -state.x * prof.get('bank_roll', 20.0)
+            self.target_pitch = -state.y * prof.get('bank_pitch', 10.0)
+
+        self.x = lerp(self.x, self.target_x, time.dt * lerp_speed)
+        self.y = lerp(self.y, self.target_y, time.dt * lerp_speed)
+        self.rotation_z = lerp(self.rotation_z, self.target_roll, time.dt * rot_lerp)
+        self.rotation_x = lerp(self.rotation_x, self.target_pitch, time.dt * rot_lerp)
+
+        # --- MOD HOOK: after ---
+        calistir("Player.update_from_input", "after", self, state, cfg)
+
+    # --- Geriye donuk uyumluluk ---
+    def update_from_sensor(self, roll, pitch):
+        from core.input.provider import InputState
+        state = InputState(
+            x=max(-1.0, min(1.0, -roll / 15.0)),
+            y=max(-1.0, min(1.0, pitch / 15.0)),
+            roll=roll,
+            pitch=pitch,
+            source='arduino',
+            connected=True,
+        )
+        self.update_from_input(state, cfg=None)
+
+==================== ./oyun/retro_scene.py ====================
+import math
+import random
+from ursina import *
+from panda3d.core import LineSegs
+
+MT_L = 120
+MT_TILES = 4
+MT_ROWS = 12
+NX = 26
+SX = 10
+SZ = 10
+VALLEY = 26
+
+
+def create_sun():
+    R = 23
+    top, bot = (255, 214, 64), (255, 40, 125)
+    k = 0.72
+    root = Entity(parent=camera, position=(0, 12, 250))
+
+    def band(t0, t1):
+        y0 = R - 2 * R * t0
+        y1 = R - 2 * R * t1
+        w0 = math.sqrt(max(R * R - y0 * y0, 0))
+        w1 = math.sqrt(max(R * R - y1 * y1, 0))
+        tc = (t0 + t1) / 2
+        c = [int((top[i] + (bot[i] - top[i]) * tc) * k) for i in range(3)]
+        m = Mesh(vertices=[(-w0, y0, 0), (w0, y0, 0), (w1, y1, 0), (-w1, y1, 0)],
+                 triangles=[(0, 1, 2), (0, 2, 3)], mode='triangle')
+        e = Entity(parent=root, model=m,
+                   color=color.hex('%02x%02x%02x' % tuple(c)), unlit=True)
+        e.setTwoSided(True)
+
+    for i in range(10):
+        band(i * 0.05, (i + 1) * 0.05)
+    for t0, t1 in [(0.50, 0.57), (0.60, 0.66), (0.69, 0.74), (0.77, 0.81),
+                   (0.84, 0.87), (0.90, 0.925), (0.95, 0.965)]:
+        band(t0, t1)
+    root.setFogOff()
+    return root
+
+
+def create_mountains():
+    rnd = random.Random(7)
+    total = MT_ROWS * MT_TILES
+    x0 = -(NX - 1) * SX / 2
+    heights = []
+    for r in range(total):
+        row = []
+        for i in range(NX):
+            x = x0 + i * SX
+            edge = min(1.0, max(0.0, (abs(x) - VALLEY) / 30))
+            row.append(edge * rnd.uniform(6, 20))
+        heights.append(row)
+
+    def H(k, j, i):
+        return heights[(k * MT_ROWS + j) % total][i]
+
+    def fill_mesh(k):
+        verts, tris = [], []
+        for j in range(MT_ROWS + 1):
+            for i in range(NX):
+                verts.append(Vec3(x0 + i * SX, H(k, j, i), j * SZ))
+        for j in range(MT_ROWS):
+            for i in range(NX - 1):
+                if (H(k, j, i) == 0 and H(k, j, i + 1) == 0 and
+                        H(k, j + 1, i) == 0 and H(k, j + 1, i + 1) == 0):
+                    continue
+                a = j * NX + i
+                b = a + 1
+                c = a + NX
+                d = c + 1
+                tris += [(a, c, b), (b, c, d)]
+        return Mesh(vertices=verts, triangles=tris, mode='triangle')
+
+    def line_node(k):
+        ls = LineSegs()
+        ls.setThickness(2)
+        ls.setColor(0.12, 0.5, 1.0, 1)
+        for j in range(MT_ROWS + 1):
+            for i in range(NX - 1):
+                a, b = H(k, j, i), H(k, j, i + 1)
+                if a == 0 and b == 0:
+                    continue
+                ls.moveTo(x0 + i * SX, a, j * SZ)
+                ls.drawTo(x0 + (i + 1) * SX, b, j * SZ)
+        for j in range(MT_ROWS):
+            for i in range(NX):
+                a, b = H(k, j, i), H(k, j + 1, i)
+                if a == 0 and b == 0:
+                    continue
+                ls.moveTo(x0 + i * SX, a, j * SZ)
+                ls.drawTo(x0 + i * SX, b, (j + 1) * SZ)
+            for i in range(NX - 1):
+                a, b = H(k, j, i), H(k, j + 1, i + 1)
+                if a == 0 and b == 0:
+                    continue
+                ls.moveTo(x0 + i * SX, a, j * SZ)
+                ls.drawTo(x0 + (i + 1) * SX, b, (j + 1) * SZ)
+        return ls.create()
+
+    tiles = []
+    for k in range(MT_TILES):
+        tile = Entity(position=(0, -9, 20 + k * MT_L))
+        fill = Entity(parent=tile, model=fill_mesh(k), color=color.hex('05000f'))
+        fill.setTwoSided(True)
+        fill.setLightOff()
+        wire = tile.attachNewNode(line_node(k))
+        wire.setLightOff()
+        wire.setDepthOffset(1)
+        tiles.append(tile)
+
+    scene.fog_color = color.hex('03000a')
+    scene.fog_density = (70, 300)
+    return tiles
+
+
+def update_mountains(tiles, speed):
+    for t in tiles:
+        t.z -= speed * time.dt
+        if t.z < -MT_L - 40:
+            t.z += MT_TILES * MT_L

@@ -1,0 +1,46 @@
+{
+  "player": {
+    "move_range_x": 6.0,
+    "move_range_y": 4.0,
+    "normal": {
+      "range_scale": 0.6,
+      "lerp_speed": 4.0,
+      "rotation_lerp_speed": 6.0,
+      "bank_roll": 20.0,
+      "bank_pitch": 10.0
+    },
+    "boost": {
+      "range_scale": 1.0,
+      "lerp_speed": 12.0,
+      "rotation_lerp_speed": 14.0,
+      "bank_roll": 35.0,
+      "bank_pitch": 18.0
+    },
+    "arduino_roll_scale": 1.5,
+    "arduino_pitch_scale": 0.35,
+    "arduino_pitch_clamp": 60.0
+  },
+  "meteor": {
+    "start_count": 8,
+    "max_count": 25,
+    "step_score": 30,
+    "base_speed": 15.0,
+    "k_factor": 12.0,
+    "spawn_x": [
+      -8,
+      8
+    ],
+    "spawn_y": [
+      -6,
+      6
+    ],
+    "spawn_z": [
+      50,
+      150
+    ]
+  },
+  "world": {
+    "base_scroll_speed": 60.0,
+    "scroll_score_factor": 0.05
+  }
+}

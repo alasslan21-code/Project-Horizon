@@ -1,0 +1,20 @@
+{
+  "id": "_template",
+  "ad": "Ornek Mod Sablonu",
+  "surum": "1.0.0",
+  "yazar": "DIPO",
+  "aciklama": "Yeni mod olusturmak icin bu klasoru kopyalayip id alanini degistirin.",
+  "uyumluluk": "uyumlu",
+  "uyumluluk_kumesi": "temel_v1",
+  "oncelik": 10,
+  "override": [],
+  "hooks": [
+    {
+      "hedef": "Player.update_from_input",
+      "tip": "after",
+      "oncelik": 10
+    }
+  ],
+  "bagimliliklar": [],
+  "oyun_surumu": ">=1.0"
+}

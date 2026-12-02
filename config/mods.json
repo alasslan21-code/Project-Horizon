@@ -1,0 +1,15 @@
+{
+  "aktif_kume": "temel_v1",
+  "kumeler": {
+    "bos": {
+      "modlar": [],
+      "aciklama": "Modsuz — saf ana oyun"
+    },
+    "temel_v1": {
+      "modlar": [
+        "barrel_roll_mod"
+      ],
+      "aciklama": "Birlikte calisabilen uyumlu modlar kumesi"
+    }
+  }
+}

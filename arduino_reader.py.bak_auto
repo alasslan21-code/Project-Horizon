@@ -1,0 +1,56 @@
+import serial
+import threading
+import time
+
+
+class ArduinoReader:
+    def __init__(self, port='/dev/ttyUSB0', baudrate=115200):
+        self.roll = 0.0
+        self.pitch = 0.0
+        self.running = False
+        self.ser = None
+        self.thread = None
+        try:
+            self.ser = serial.Serial(port, baudrate, timeout=1)
+            self.running = True
+            self.thread = threading.Thread(target=self._read_serial, daemon=True)
+            self.thread.start()
+            print(f"[BAĞLANDI] Arduino {port} üzerinden okunuyor.")
+        except Exception as e:
+            print(f"[HATA] Arduino'ya bağlanılamadı: {e}. Simülasyon verisi kullanılacak.")
+
+    def _read_serial(self):
+        # Yerel referans: stop() sırasında self.ser None olsa bile
+        # bu thread kendi referansıyla güvenli okur.
+        ser = self.ser
+        if ser is None:
+            return
+        while self.running:
+            try:
+                if ser.in_waiting > 0:
+                    line = ser.readline().decode('utf-8', errors='ignore').strip()
+                    if ',' in line:
+                        r, p = line.split(',', 1)
+                        self.roll = float(r)
+                        self.pitch = float(p)
+            except (serial.SerialException, OSError):
+                # Port koptu (USB çıkarıldı vs.) — sessizce dur
+                self.running = False
+                break
+            except (ValueError, UnicodeDecodeError):
+                # Bozuk satır — atla
+                pass
+            time.sleep(0.01)
+
+    def stop(self):
+        self.running = False
+        # Thread'in bitmesini bekle (max 1 sn)
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join(timeout=1.0)
+        # Port'u kapat — birden fazla çağrıya dayanıklı
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+            self.ser = None

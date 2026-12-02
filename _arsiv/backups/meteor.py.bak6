@@ -1,0 +1,71 @@
+from ursina import *
+import random
+import math
+
+class MeteorManager:
+    def __init__(self, player):
+        self.player = player
+        self.meteors = []
+        self.base_speed = 15.0
+        self.k_factor = 12.0  # Logaritmik zorluk çarpanı
+        self.score = 0
+        self.is_active = False
+        
+        # Havuz mantığı için 15 adet meteor önceden üretilir
+        for _ in range(11):
+            m = Entity(
+                model='meteor',  # Senin modelin buraya eklendi
+                color=color.white, # Kaplamanın kendi rengini alması için white yapıldı
+		texture='meteor',
+                scale=random.uniform(1, 3),
+                collider='sphere',
+                position=self._get_random_spawn(),
+                enabled=False
+            )
+            self.meteors.append(m)
+
+    def _get_random_spawn(self):
+        return (random.uniform(-8, 8), random.uniform(-6, 6), random.uniform(50, 150))
+
+    def start_game(self):
+        self.score = 0
+        self.is_active = True
+        for m in self.meteors:
+            m.position = self._get_random_spawn()
+            m.enabled = True
+
+    def update(self):
+        if not self.is_active: return
+
+        # Skor milisaniye bazında artar
+        self.score += time.dt * 10 
+        
+        # Logaritmik hız algoritması
+        current_speed = self.base_speed + self.k_factor * math.log(self.score + 1)
+
+        for m in self.meteors:
+            prev_z = m.z
+            m.z -= current_speed * time.dt
+            m.rotation_x += time.dt * 50
+            m.rotation_y += time.dt * 30
+
+            # Çarpışma kontrolü
+            r = m.scale_x * 0.38 + 0.35
+            dxy = math.hypot(m.x - self.player.x, m.y - self.player.y)
+            z_hit = min(m.z, prev_z) - 0.4 <= self.player.z <= max(m.z, prev_z) + 0.4
+            if dxy < r and z_hit:
+                self.is_active = False
+                return "GAME_OVER"
+
+            # Havuz mantığı: Kameranın arkasına geçen meteoru başa sar
+            if m.z < -10:
+                m.position = self._get_random_spawn()
+        
+        return "PLAYING"
+
+    def reset(self):
+        self.is_active = False
+        self.score = 0
+        for m in self.meteors:
+            m.enabled = False
+            m.position = self._get_random_spawn()

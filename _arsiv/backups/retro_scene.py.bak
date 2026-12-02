@@ -1,0 +1,101 @@
+import random
+import math
+from pathlib import Path
+from ursina import *
+from panda3d.core import TransparencyAttrib
+
+MT_L = 120
+MT_TILES = 4
+MT_ROWS = 12
+NX = 26
+SX = 10
+SZ = 10
+
+
+def _make_sun_texture():
+    from PIL import Image, ImageDraw
+    path = Path(__file__).parent / 'gunes.png'
+    if path.exists():
+        return
+    S = 1024
+    BRIGHT = 0.85
+    top, bot = (255, 214, 64), (255, 40, 125)
+    img = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    r = S / 2
+    for y in range(S):
+        dy = y + 0.5 - r
+        w = math.sqrt(max(0.0, r * r - dy * dy))
+        if w < 1:
+            continue
+        t = y / (S - 1)
+        c = tuple(int((top[k] + (bot[k] - top[k]) * t) * BRIGHT) for k in range(3))
+        d.line([(r - w, y), (r + w, y)], fill=c + (255,))
+    for y0, h in [(600, 8), (670, 14), (750, 22), (840, 30), (940, 38)]:
+        d.rectangle([0, y0, S, y0 + h - 1], fill=(0, 0, 0, 0))
+    img.resize((512, 512), Image.LANCZOS).save(path)
+
+
+def create_sun():
+    _make_sun_texture()
+    sun = Entity(parent=camera, model='quad', texture='gunes', unlit=True,
+                 scale=46, position=(0, 12, 250))
+    sun.setTransparency(TransparencyAttrib.M_alpha)
+    sun.setFogOff()
+    return sun
+
+
+def create_mountains():
+    rnd = random.Random(7)
+    total = MT_ROWS * MT_TILES
+    x0 = -(NX - 1) * SX / 2
+    heights = []
+    for r in range(total):
+        row = []
+        for i in range(NX):
+            x = x0 + i * SX
+            edge = min(1.0, max(0.0, (abs(x) - 14) / 30))
+            row.append(edge * rnd.uniform(6, 46))
+        heights.append(row)
+
+    def tile_mesh(k):
+        verts, tris = [], []
+        for j in range(MT_ROWS + 1):
+            row = heights[(k * MT_ROWS + j) % total]
+            for i in range(NX):
+                verts.append(Vec3(x0 + i * SX, row[i], j * SZ))
+        for j in range(MT_ROWS):
+            for i in range(NX - 1):
+                if max(abs(x0 + i * SX), abs(x0 + (i + 1) * SX)) < 20:
+                    continue
+                a = j * NX + i
+                b = a + 1
+                c = a + NX
+                d = c + 1
+                tris += [(a, c, b), (b, c, d)]
+        return Mesh(vertices=verts, triangles=tris, mode='triangle')
+
+    tiles = []
+    for k in range(MT_TILES):
+        tile = Entity(position=(0, -9, -60 + k * MT_L))
+        fill = Entity(parent=tile, model=tile_mesh(k), color=color.hex('06001a'))
+        wire = Entity(parent=tile, model=tile_mesh(k), color=color.hex('1e7bff'))
+        for e in (fill, wire):
+            e.shader = None
+            e.setLightOff()
+            e.setTwoSided(True)
+        wire.setRenderModeWireframe()
+        wire.setRenderModeThickness(2)
+        wire.setDepthOffset(1)
+        tiles.append(tile)
+
+    scene.fog_color = color.hex('03000a')
+    scene.fog_density = (70, 300)
+    return tiles
+
+
+def update_mountains(tiles, speed):
+    for t in tiles:
+        t.z -= speed * time.dt
+        if t.z < -MT_L - 40:
+            t.z += MT_TILES * MT_L

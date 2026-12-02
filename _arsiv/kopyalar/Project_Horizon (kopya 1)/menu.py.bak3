@@ -1,0 +1,38 @@
+from ursina import *
+
+class MainMenu:
+    def __init__(self, start_callback):
+        self.start_callback = start_callback
+        self.game_over = False
+
+        self.panel = Entity(parent=camera.ui)
+        self.bg = Sprite('white_cube', color=color.rgba(0, 0, 0, 0.55), scale=(20, 10), parent=self.panel, z=1)
+
+        self.title = Text(text="PROJECT HORIZON", origin=(0, 0), y=0.3, scale=3, parent=self.panel, color=color.cyan)
+
+        self.ships = ['ucak']
+        self.selected_ship = self.ships[0]
+
+        self.btn_start = Button(text="START MISSION", color=color.azure, scale=(0.4, 0.1), y=-0.1, parent=self.panel)
+        self.btn_start.on_click = self._start_clicked
+
+        self.btn_home = Button(text="MAIN MENU", color=color.violet, scale=(0.4, 0.1), y=-0.25, parent=self.panel, enabled=False)
+        self.btn_home.on_click = self._home_clicked
+
+    def _start_clicked(self):
+        self.panel.enabled = False
+        self.game_over = False
+        self.start_callback(self.selected_ship)
+
+    def _home_clicked(self):
+        self.game_over = False
+        self.title.text = "PROJECT HORIZON"
+        self.title.color = color.cyan
+        self.btn_home.enabled = False
+
+    def show(self, score=0):
+        self.panel.enabled = True
+        self.game_over = True
+        self.title.text = f"GAME OVER\nSCORE: {int(score)}"
+        self.title.color = color.red
+        self.btn_home.enabled = True

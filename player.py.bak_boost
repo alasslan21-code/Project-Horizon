@@ -1,0 +1,76 @@
+from ursina import *
+from panda3d.core import TransparencyAttrib
+
+# Geriye donuk uyumluluk: eski import'lar kirilmasin
+try:
+    from core.input.provider import InputState
+except ImportError:
+    InputState = None  # tip ipucu icin, runtime'da gerek yok
+
+
+class Player(Entity):
+    def __init__(self, model_name='cube', **kwargs):
+        super().__init__(
+            model=model_name,
+            texture=model_name,
+            color=color.white,
+            scale=(1, 1, 1),
+            position=(0, 0, 0),
+            collider='box',
+            **kwargs
+        )
+        self.setTransparency(TransparencyAttrib.M_none)
+        self.target_x = 0
+        self.target_y = 0
+        self.target_roll = 0
+        self.target_pitch = 0
+
+    def update_from_input(self, state, cfg: dict | None = None):
+        """InputState (klavye/arduino/null) ile gemi hareketi.
+
+        state.x, state.y: -1..1 normalize
+        state.roll, state.pitch: derece (arduino icin), klavyede 0
+        cfg: config/game.json -> 'player' bolumu (opsiyonel, varsayilanlar var)
+        """
+        cfg = cfg or {}
+        range_x = cfg.get('move_range_x', 6.0)
+        range_y = cfg.get('move_range_y', 4.0)
+        lerp_speed = cfg.get('lerp_speed', 5.0)
+        rot_lerp = cfg.get('rotation_lerp_speed', 8.0)
+
+        # Pozisyon: normalize * range
+        self.target_x = state.x * range_x
+        self.target_y = state.y * range_y
+
+        # Donus: arduino varsa roll/pitch'ten, yoksa hareket yonunden
+        if state.roll or state.pitch:
+            self.target_roll = -state.roll * cfg.get('arduino_roll_scale', 1.5)
+            pitch_clamp = cfg.get('arduino_pitch_clamp', 60.0)
+            self.target_pitch = clamp(
+                -state.pitch * cfg.get('arduino_pitch_scale', 0.35),
+                -pitch_clamp, pitch_clamp
+            )
+        else:
+            # Klavye: hareket yonune gore hafif bank (gorsel geri bildirim)
+            self.target_roll = -state.x * cfg.get('keyboard_bank_roll', 20.0)
+            self.target_pitch = -state.y * cfg.get('keyboard_bank_pitch', 10.0)
+
+        # Yumusak interpolasyon
+        self.x = lerp(self.x, self.target_x, time.dt * lerp_speed)
+        self.y = lerp(self.y, self.target_y, time.dt * lerp_speed)
+        self.rotation_z = lerp(self.rotation_z, self.target_roll, time.dt * rot_lerp)
+        self.rotation_x = lerp(self.rotation_x, self.target_pitch, time.dt * rot_lerp)
+
+    # --- Geriye donuk uyumluluk ---
+    def update_from_sensor(self, roll, pitch):
+        """Eski API. main.py eski surumle cagirirsa diye korunuyor."""
+        from core.input.provider import InputState
+        state = InputState(
+            x=max(-1.0, min(1.0, -roll / 15.0)),
+            y=max(-1.0, min(1.0, pitch / 15.0)),
+            roll=roll,
+            pitch=pitch,
+            source='arduino',
+            connected=True,
+        )
+        self.update_from_input(state, cfg=None)

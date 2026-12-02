@@ -1,0 +1,20 @@
+{
+  "id": "barrel_roll_mod",
+  "ad": "Barrel Roll Manevrasi (M Tusu)",
+  "surum": "1.0.3",
+  "yazar": "DIPO Coding Vibes",
+  "aciklama": "Oyun sirasinda M tusuna basildiginda ucaga 360 derece barrel roll attiran katilimci ornek modu.",
+  "uyumluluk": "kismi",
+  "uyumluluk_kumesi": "temel_v1",
+  "oncelik": 10,
+  "override": [],
+  "hooks": [
+    {
+      "hedef": "Player.update_from_input",
+      "tip": "after",
+      "oncelik": 10
+    }
+  ],
+  "bagimliliklar": [],
+  "oyun_surumu": ">=1.0"
+}
